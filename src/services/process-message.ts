@@ -54,7 +54,8 @@ export class InboxProcessor {
 
   private async run(): Promise<void> {
     for (const state of this.log.messages()) {
-      if (this.stopped || state.confirmed) continue;
+      // Questions are journaled but never delivered to Notion unless promoted to a note.
+      if (this.stopped || state.confirmed || state.question) continue;
       if (this.log.messages().some((message) => (message.providerPauseUntil ?? 0) > this.now())) return;
       if (state.failure) {
         if (!state.failure.retryAt || Date.parse(state.failure.retryAt) > this.now()) continue;

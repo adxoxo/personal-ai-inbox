@@ -19,6 +19,8 @@ export type MessageState = {
   failure?: Failure;
   confirmed: boolean;
   providerPauseUntil?: number;
+  // A journaled question that is not a note. The worker skips it; "promote" turns it into a note.
+  question: boolean;
 };
 
 export class InboxLog {
@@ -38,7 +40,9 @@ export class InboxLog {
     try { lockFd = openSync(this.lockPath, "wx", 0o600); }
     catch { throw new StorageError("process_lock_exists"); }
     try {
-      writeFileSync(lockFd, JSON.stringify({ owner: this.owner, pid: process.pid, host: hostname() }));
+      writeFileSync(lockFd, JSON.stringify({
+        owner: this.owner, pid: process.pid, host: hostname(), start: processStart(process.pid),
+      }));
       fsyncSync(lockFd);
     } finally { closeSync(lockFd); }
     try {
@@ -63,13 +67,14 @@ export class InboxLog {
 
   get(sourceId: string): MessageState | undefined { return this.states.get(sourceId); }
   messages(): MessageState[] { return [...this.states.values()]; }
-  status(): { captured: number; saved: number; pending: number; needsReview: number } {
-    const all = this.messages();
+  status(): { captured: number; saved: number; pending: number; needsReview: number; questions: number } {
+    const all = this.messages().filter((state) => !state.question);
     return {
       captured: all.length,
       saved: all.filter((state) => state.confirmed).length,
       pending: all.filter((state) => !state.confirmed).length,
       needsReview: all.filter((state) => state.failure?.retryAt === null).length,
+      questions: this.states.size - all.length,
     };
   }
 
@@ -109,6 +114,12 @@ export class InboxLog {
     }
     const state = this.states.get(event.sourceId);
     if (!state) throw new StorageError("journal_missing_capture");
+    // Only a promotion can move a question toward Notion.
+    if (event.type === "promote") {
+      if (!state.question) throw new StorageError("promote_not_a_question");
+      return;
+    }
+    if (state.question) throw new StorageError("question_not_a_note");
     if (event.type === "context" && state.context) throw new StorageError("context_already_exists");
     if (event.type === "extraction" && state.entries) throw new StorageError("extraction_already_exists");
     if ("index" in event && (!state.entries || !state.entries[event.index])) {
@@ -124,7 +135,7 @@ export class InboxLog {
     if (event.type === "capture") {
       this.states.set(event.capture.sourceId, {
         capture: event.capture, intents: new Set(), pages: new Map(),
-        attempts: new Map(), confirmed: false,
+        attempts: new Map(), confirmed: false, question: event.capture.intent === "question",
       });
       return;
     }
@@ -146,22 +157,41 @@ export class InboxLog {
         if (event.resetAttempts) state.attempts.clear();
         break;
       case "confirmed": state.confirmed = true; state.failure = undefined; break;
+      case "promote": state.question = false; break;
     }
   }
+}
+
+// Kernel start time of a process or thread. With the PID it identifies one process, because PIDs are reused.
+function processStart(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    // Field 22. The command name in field 2 can contain spaces and parentheses.
+    const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    return start && /^\d+$/.test(start) ? start : undefined;
+  } catch { return undefined; }
 }
 
 export function recoverLock(directory: string): void {
   const path = join(resolve(directory), "process.lock");
   const text = readFileSync(path, "utf8");
-  const lock = JSON.parse(text) as { pid: number; host: string; owner: string };
+  const lock = JSON.parse(text) as { pid: number; host: string; owner: string; start?: unknown };
   if (lock.host !== hostname() || !Number.isSafeInteger(lock.pid) || lock.pid <= 0 || !lock.owner) {
     throw new StorageError("lock_owner_unverifiable");
   }
-  try {
-    process.kill(lock.pid, 0);
-    throw new StorageError("lock_owner_alive");
-  } catch (error) {
+  let exists = true;
+  try { process.kill(lock.pid, 0); }
+  catch (error) {
     if (!(error instanceof Error) || !("code" in error) || error.code !== "ESRCH") throw error;
+    exists = false;
+  }
+  if (exists) {
+    // The PID is in use. Only a different start time proves that another process now has it.
+    const start = processStart(lock.pid);
+    if (typeof lock.start !== "string" || !/^\d+$/.test(lock.start) || !start) {
+      throw new StorageError("lock_owner_unverifiable");
+    }
+    if (start === lock.start) throw new StorageError("lock_owner_alive");
   }
   if (readFileSync(path, "utf8") !== text) throw new StorageError("lock_owner_changed");
   unlinkSync(path);

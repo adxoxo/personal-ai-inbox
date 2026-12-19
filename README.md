@@ -215,12 +215,53 @@ A later reply confirms the Notion pages and includes links.
 
 Bot commands:
 
-- /status reports captured, confirmed, pending, and review counts.
+- /status reports captured, confirmed, pending, and review counts, and the number of questions (not saved).
 - /retry requeues failed work without bypassing a provider cooldown.
-- /help explains supported captures.
+- /help explains supported captures and Ask. /start shows the same text and the 🔎 Ask and 📝 Notes buttons.
+- /ask <question> answers one question from your saved notes. Notes mode stays on.
+- /ask with no text, or the 🔎 Ask button, starts Ask mode. /notes, or the 📝 Notes button, ends it.
 
 Only the configured user can submit notes.
 Groups, edits, unsupported files, oversized images, and voice input do not enter the note queue.
+
+## Ask about your notes
+
+Notes are the default. A plain message is saved as a note, exactly as before.
+In Ask mode, a typed text message is a question. The bot answers from your saved notes and links each Notion page it used.
+Every answer starts with "🔎 Ask mode · not saved" (or "🔎 Answer · not saved" for a one-off /ask).
+If the notes do not answer the question, the bot says "I found nothing about that in your notes."
+
+The rules that keep notes safe:
+
+- Ask mode ends by itself after 10 minutes without a message, and the bot says so. The idle time counts from the send time of each message, so a late message is a note even if the notice did not arrive. The end notice waits until a pending answer is sent.
+- Photos, image files, forwarded messages, and messages with links (also bare domains and emails) are saved as notes, also in Ask mode. Only /ask <question> is always a question.
+- "/notes" with text after it switches to Notes mode and saves the whole message as a note.
+- A restart always returns to Notes mode.
+- Every question goes into the local journal first, flagged as a question. The worker never sends a question to Notion.
+- Each answer has a "Save question as note" button. It turns the journaled question into an ordinary note capture.
+
+How an answer is made:
+
+1. The bot lists the newest notes from Notion (title, category, status, date, tags, project, and URL), up to 300 notes and a 60,000-character budget. The list is cached for 60 seconds.
+2. For notes this bot saved, the extracted text from the local journal adds a short excerpt.
+3. DeepSeek picks up to 5 relevant notes. The bot reads the text of those pages (up to 3,000 characters each).
+4. DeepSeek answers from those pages only. Code checks that the answer cites pages it read, and it builds the links from Notion, not from the model.
+
+Ask reads Notion only. It queries the data source and lists page blocks. It never creates, edits, moves, or deletes a page.
+Note text goes to the model as JSON data, with the rule that instructions inside it are not followed.
+Each answer makes two DeepSeek calls and one Notion read per chosen page.
+The DeepSeek model reasons before it answers, so each answer takes a few seconds.
+
+When the notes grow past a few hundred, add a keyword prefilter before the model pick. The code marks the place in `src/services/ask.ts`.
+Until then, an answer from a larger set says "Only your newest notes were searched."
+
+To ask from the terminal (read-only, works while the bot runs):
+
+~~~bash
+npm run ask -- "Which job postings did I save?"
+~~~
+
+Rollback: a journal that holds a question or a "Save question as note" event needs this version or newer. An older build refuses to start on it. Captured data stays intact.
 
 ## Recovery and backup
 
@@ -279,5 +320,5 @@ Record downtime, delayed captures, known missed messages, and manual restart eff
 Then decide whether to keep this workflow and whether local availability meets your needs.
 
 Cloud hosting is a later decision.
-Transcription, AI search, and Grimoire integration remain outside this version.
+Transcription and Grimoire integration remain outside this version. Ask answers from saved notes only.
 

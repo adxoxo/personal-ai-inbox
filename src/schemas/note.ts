@@ -57,6 +57,8 @@ export const captureSchema = z.object({
   text: z.string().max(10000),
   image: imageSourceSchema.optional(),
   links: z.array(z.string().max(8192)).max(3).optional(),
+  // A question sent in Ask mode or with /ask: journaled like a note, never sent to Notion unless promoted.
+  intent: z.literal("question").optional(),
 }).strict().refine((capture) => capture.sourceId === capture.chatId + ":" + capture.messageId,
   "Source ID must identify the captured message.").refine((capture) => capture.text.trim().length > 0 || !!capture.image,
   "A capture needs text or an image.");
@@ -87,6 +89,8 @@ export const eventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({ type: z.literal("retry"), ...source, resetAttempts: z.boolean() }).strict(),
   z.object({ type: z.literal("confirmed"), ...source }).strict(),
+  // "Save as note" on a journaled question: from here on it is an ordinary note capture.
+  z.object({ type: z.literal("promote"), ...source }).strict(),
 ]);
 
 export const envelopeSchema = z.object({

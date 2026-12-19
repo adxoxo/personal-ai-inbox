@@ -1,9 +1,10 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { hostname, tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { pathToFileURL } from "node:url";
 import { Bot, GrammyError } from "grammy";
 import type { Update } from "grammy/types";
@@ -245,6 +246,65 @@ test("a live owner lock cannot be removed; incomplete journals remain intact", (
   writeFileSync(path, '{"incomplete":');
   assert.throws(() => new InboxLog(box.directory), /journal_incomplete_record/);
   assert.equal(readFileSync(path, "utf8"), '{"incomplete":');
+});
+
+test("a reused process number does not block lock recovery", async (t) => {
+  const box = context(t);
+  box.log.close();
+  const path = join(box.directory, "process.lock");
+  const other = spawn("sleep", ["60"], { stdio: "ignore" });
+  t.after(() => { other.kill("SIGKILL"); });
+  await once(other, "spawn");
+  writeFileSync(path, JSON.stringify({ owner: "dead-worker", pid: other.pid, host: hostname(), start: "1" }));
+  recoverLock(box.directory);
+  assert.equal(existsSync(path), false);
+  box.log = new InboxLog(box.directory);
+});
+
+test("a thread that reuses the process number does not block lock recovery", (t) => {
+  const box = context(t);
+  box.log.close();
+  const path = join(box.directory, "process.lock");
+  const thread = readdirSync("/proc/self/task").map(Number).find((id) => id !== process.pid);
+  assert.ok(thread);
+  writeFileSync(path, JSON.stringify({ owner: "dead-worker", pid: thread, host: hostname(), start: "1" }));
+  recoverLock(box.directory);
+  assert.equal(existsSync(path), false);
+});
+
+test("a live worker keeps its lock; the same worker loses it after a hard kill", async (t) => {
+  const box = context(t);
+  box.log.close();
+  const path = join(box.directory, "process.lock");
+  const script = [
+    "import { InboxLog } from " + JSON.stringify(pathToFileURL(resolve("dist/src/storage/inbox-log.js")).href) + ";",
+    "new InboxLog(" + JSON.stringify(box.directory) + ");",
+    "console.log('ready'); setInterval(() => {}, 1000);",
+  ].join("\n");
+  const worker = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => { worker.kill("SIGKILL"); });
+  await once(worker.stdout, "data");
+  const lock = readFileSync(path, "utf8");
+  assert.equal(JSON.parse(lock).pid, worker.pid);
+  assert.throws(() => recoverLock(box.directory), /lock_owner_alive/);
+  assert.equal(readFileSync(path, "utf8"), lock);
+  const stopped = once(worker, "exit");
+  worker.kill("SIGKILL");
+  await stopped;
+  recoverLock(box.directory);
+  assert.equal(existsSync(path), false);
+});
+
+test("a used process number without a valid start time is refused", (t) => {
+  const box = context(t);
+  box.log.close();
+  const path = join(box.directory, "process.lock");
+  for (const start of [undefined, "", "unknown", 1]) {
+    const lock = JSON.stringify({ owner: "older-build", pid: process.pid, host: hostname(), start });
+    writeFileSync(path, lock);
+    assert.throws(() => recoverLock(box.directory), /lock_owner_unverifiable/);
+    assert.equal(readFileSync(path, "utf8"), lock);
+  }
 });
 
 test("concurrent worker kicks run one classification and one delivery per item", async (t) => {

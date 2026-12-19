@@ -12,6 +12,7 @@
     "setup:notion": "tsx src/notion/setup.ts",
     "status": "tsx src/cli.ts status",
     "retry": "tsx src/cli.ts retry",
+    "ask": "tsx src/cli.ts ask",
     "recover-lock": "tsx src/cli.ts recover-lock",
     "supervise": "overmind start -D -N -t 45 -r inbox -f Procfile",
     "supervise:status": "overmind status",
